@@ -90,7 +90,6 @@
 <script>
 let running = false;
 let sent = 0, ok = 0, fail = 0;
-let jsonpCounter = 0;
 
 // Populate fields from the query string, e.g.
 // ?hash=abc123.../17395802&p=17395802&a=75949540&url=https%3A%2F%2F...&b=1&va=16&vi=1&delay=3000&autostart=1
@@ -132,34 +131,15 @@ function updateStats() {
   document.getElementById('failCount').textContent = fail;
 }
 
-// JSONP helper: avoids CORS issues since these endpoints are meant for cross-domain embedding.
-function jsonp(url, timeoutMs = 8000) {
-  return new Promise((resolve, reject) => {
-    const cbName = 'pdjsonp_' + (jsonpCounter++) + '_' + Date.now();
-    const script = document.createElement('script');
-    const cleanup = () => {
-      delete window[cbName];
-      script.remove();
-      clearTimeout(timer);
-    };
-    const timer = setTimeout(() => {
-      cleanup();
-      reject(new Error('timeout'));
-    }, timeoutMs);
-
-    window[cbName] = (data) => {
-      cleanup();
-      resolve(data);
-    };
-
-    const sep = url.includes('?') ? '&' : '?';
-    script.src = url + sep + 'callback=' + cbName;
-    script.onerror = () => {
-      cleanup();
-      reject(new Error('script load error'));
-    };
-    document.head.appendChild(script);
-  });
+// Plain fetch helper. These PollDaddy endpoints return raw JSON (not JSONP-wrapped),
+// and appear to be designed for cross-domain widget use, so they generally set
+// permissive CORS headers.
+async function getJson(url) {
+  const resp = await fetch(url, { method: 'GET', mode: 'cors', credentials: 'omit' });
+  if (!resp.ok) {
+    throw new Error('HTTP ' + resp.status);
+  }
+  return resp.json();
 }
 
 async function castOneVote() {
@@ -174,7 +154,7 @@ async function castOneVote() {
   const cacheBust = Date.now();
   const nonceUrl = `https://poll.fm/n/${hashPath}?${cacheBust}&format=json`;
 
-  const nonceResp = await jsonp(nonceUrl);
+  const nonceResp = await getJson(nonceUrl);
   if (!nonceResp || !nonceResp.nonce) {
     throw new Error('no nonce in response: ' + JSON.stringify(nonceResp));
   }
@@ -192,7 +172,7 @@ async function castOneVote() {
     + '&url=' + encodeURIComponent(pageUrl)
     + '&vi=' + encodeURIComponent(vi);
 
-  const voteResp = await jsonp(voteUrl);
+  const voteResp = await getJson(voteUrl);
   return voteResp;
 }
 
