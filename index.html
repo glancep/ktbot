@@ -84,8 +84,9 @@
   Succeeded: <span id="okCount">0</span> &nbsp;|&nbsp;
   Throttled (didn't count): <span id="throttledCount">0</span> &nbsp;|&nbsp;
   Failed: <span id="failCount">0</span>
+  &nbsp;&nbsp;<span id="cooldownLabel" style="display:none;color:#c62828;font-weight:600;"></span>
 </div>
-<p style="font-size:0.8rem;color:#666;">If you see "Throttled" numbers climbing, the poll is rate-limiting you — increase the delay above until Throttled stays near zero.</p>
+<p style="font-size:0.8rem;color:#666;">After 3 throttled votes in a row, the tool automatically pauses for 60s to cool down before resuming. If throttling keeps recurring after each cooldown, try increasing the delay above.</p>
 
 <div id="log"></div>
 
@@ -132,6 +133,16 @@ function updateStats() {
   document.getElementById('okCount').textContent = ok;
   document.getElementById('throttledCount').textContent = throttled;
   document.getElementById('failCount').textContent = fail;
+}
+
+function setCooldownLabel(secondsRemaining) {
+  const el = document.getElementById('cooldownLabel');
+  if (secondsRemaining > 0) {
+    el.textContent = `Cooling down… resuming in ${secondsRemaining}s`;
+    el.style.display = 'inline';
+  } else {
+    el.style.display = 'none';
+  }
 }
 
 // Plain fetch helper. These PollDaddy endpoints return raw JSON (not JSONP-wrapped),
@@ -194,18 +205,27 @@ async function votingLoop() {
     updateStats();
     try {
       const result = await castOneVote();
-      const resultCode = result && result.data && result.data.result;
-      if (resultCode === 'already-registered') {
+      const resultStr = JSON.stringify(result);
+      const isThrottled = /already/i.test(resultStr);
+      if (isThrottled) {
         throttled++;
         consecutiveThrottles++;
-        log('Vote THROTTLED (already-registered, not counted): ' + JSON.stringify(result));
-        if (consecutiveThrottles === 3) {
-          log('⚠️ Several votes in a row are being throttled — try increasing the delay between votes.');
+        log('Vote THROTTLED (already-registered, not counted): ' + resultStr);
+        if (consecutiveThrottles >= 3) {
+          const cooldownSec = 60;
+          log(`⚠️ Getting throttled repeatedly — pausing for ${cooldownSec}s to cool down.`);
+          consecutiveThrottles = 0;
+          for (let remaining = cooldownSec; remaining > 0 && running; remaining--) {
+            setCooldownLabel(remaining);
+            await new Promise(r => setTimeout(r, 1000));
+          }
+          setCooldownLabel(0);
+          if (running) log('Resuming.');
         }
       } else {
         ok++;
         consecutiveThrottles = 0;
-        log('Vote OK: ' + JSON.stringify(result));
+        log('Vote OK: ' + resultStr);
       }
     } catch (err) {
       fail++;
