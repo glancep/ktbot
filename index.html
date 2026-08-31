@@ -1,0 +1,244 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Poll Auto-Voter</title>
+<style>
+  body { font-family: system-ui, sans-serif; max-width: 720px; margin: 40px auto; padding: 0 16px; color: #222; }
+  h1 { font-size: 1.4rem; }
+  fieldset { margin-bottom: 16px; border: 1px solid #ccc; border-radius: 8px; padding: 12px 16px; }
+  legend { font-weight: 600; padding: 0 6px; }
+  label { display: block; margin: 8px 0 2px; font-size: 0.85rem; color: #444; }
+  input[type=text], input[type=number] { width: 100%; box-sizing: border-box; padding: 6px 8px; font-size: 0.9rem; }
+  .row { display: flex; gap: 12px; }
+  .row > div { flex: 1; }
+  button { padding: 10px 18px; font-size: 1rem; margin-right: 8px; border-radius: 6px; border: none; cursor: pointer; }
+  #startBtn { background: #2e7d32; color: white; }
+  #stopBtn { background: #c62828; color: white; }
+  button:disabled { opacity: 0.5; cursor: not-allowed; }
+  #stats { margin: 16px 0; font-size: 1rem; }
+  #stats span { font-weight: 700; }
+  #log { background: #111; color: #0f0; font-family: monospace; font-size: 0.8rem; height: 220px; overflow-y: auto; padding: 10px; border-radius: 6px; white-space: pre-wrap; }
+</style>
+</head>
+<body>
+
+<h1>Poll Auto-Voter</h1>
+<p>Pre-filled for the LINK nky Educator of the Week poll (Katie Young = answer id 75949540). The poll page says voting as often as you like is allowed.</p>
+
+<fieldset>
+  <legend>Poll config</legend>
+
+  <label>Nonce URL hash path (the part after poll.fm/n/)</label>
+  <input type="text" id="hashPath" value="" placeholder="e.g. abc123.../17395802">
+
+  <div class="row">
+    <div>
+      <label>Poll ID (p)</label>
+      <input type="text" id="pollId" value="" placeholder="poll id">
+    </div>
+    <div>
+      <label>Answer ID (a) — which option to vote for</label>
+      <input type="text" id="answerId" value="" placeholder="answer id">
+    </div>
+  </div>
+
+  <div class="row">
+    <div>
+      <label>b</label>
+      <input type="text" id="bVal" value="1">
+    </div>
+    <div>
+      <label>va</label>
+      <input type="text" id="vaVal" value="16">
+    </div>
+    <div>
+      <label>vi</label>
+      <input type="text" id="viVal" value="1">
+    </div>
+  </div>
+
+  <label>Referring page URL (url param)</label>
+  <input type="text" id="pageUrl" value="" placeholder="https://...">
+</fieldset>
+
+<fieldset>
+  <legend>Loop settings</legend>
+  <div class="row">
+    <div>
+      <label>Delay between votes (ms)</label>
+      <input type="number" id="delayMs" value="3000" min="200" step="100">
+    </div>
+    <div>
+      <label>Stop after N votes (0 = unlimited)</label>
+      <input type="number" id="maxVotes" value="0" min="0" step="1">
+    </div>
+  </div>
+</fieldset>
+
+<button id="startBtn" onclick="startVoting()">Start Voting</button>
+<button id="stopBtn" onclick="stopVoting()" disabled>Stop</button>
+
+<div id="stats">
+  Votes sent: <span id="sentCount">0</span> &nbsp;|&nbsp;
+  Succeeded: <span id="okCount">0</span> &nbsp;|&nbsp;
+  Failed: <span id="failCount">0</span>
+</div>
+
+<div id="log"></div>
+
+<script>
+let running = false;
+let sent = 0, ok = 0, fail = 0;
+let jsonpCounter = 0;
+
+// Populate fields from the query string, e.g.
+// ?hash=abc123.../17395802&p=17395802&a=75949540&url=https%3A%2F%2F...&b=1&va=16&vi=1&delay=3000&autostart=1
+function loadFromQueryString() {
+  const params = new URLSearchParams(window.location.search);
+  const setIfPresent = (id, key, isRaw) => {
+    if (params.has(key)) {
+      const val = isRaw ? params.get(key) : params.get(key);
+      document.getElementById(id).value = val;
+    }
+  };
+  setIfPresent('hashPath', 'hash');
+  setIfPresent('pollId', 'p');
+  setIfPresent('answerId', 'a');
+  setIfPresent('bVal', 'b');
+  setIfPresent('vaVal', 'va');
+  setIfPresent('viVal', 'vi');
+  setIfPresent('pageUrl', 'url');
+  setIfPresent('delayMs', 'delay');
+  setIfPresent('maxVotes', 'max');
+
+  if (params.get('autostart') === '1') {
+    // slight delay so the page has fully rendered first
+    setTimeout(startVoting, 300);
+  }
+}
+window.addEventListener('DOMContentLoaded', loadFromQueryString);
+
+function log(msg) {
+  const el = document.getElementById('log');
+  const time = new Date().toLocaleTimeString();
+  el.textContent += `[${time}] ${msg}\n`;
+  el.scrollTop = el.scrollHeight;
+}
+
+function updateStats() {
+  document.getElementById('sentCount').textContent = sent;
+  document.getElementById('okCount').textContent = ok;
+  document.getElementById('failCount').textContent = fail;
+}
+
+// JSONP helper: avoids CORS issues since these endpoints are meant for cross-domain embedding.
+function jsonp(url, timeoutMs = 8000) {
+  return new Promise((resolve, reject) => {
+    const cbName = 'pdjsonp_' + (jsonpCounter++) + '_' + Date.now();
+    const script = document.createElement('script');
+    const cleanup = () => {
+      delete window[cbName];
+      script.remove();
+      clearTimeout(timer);
+    };
+    const timer = setTimeout(() => {
+      cleanup();
+      reject(new Error('timeout'));
+    }, timeoutMs);
+
+    window[cbName] = (data) => {
+      cleanup();
+      resolve(data);
+    };
+
+    const sep = url.includes('?') ? '&' : '?';
+    script.src = url + sep + 'callback=' + cbName;
+    script.onerror = () => {
+      cleanup();
+      reject(new Error('script load error'));
+    };
+    document.head.appendChild(script);
+  });
+}
+
+async function castOneVote() {
+  const hashPath = document.getElementById('hashPath').value.trim();
+  const pollId = document.getElementById('pollId').value.trim();
+  const answerId = document.getElementById('answerId').value.trim();
+  const b = document.getElementById('bVal').value.trim();
+  const va = document.getElementById('vaVal').value.trim();
+  const vi = document.getElementById('viVal').value.trim();
+  const pageUrl = document.getElementById('pageUrl').value.trim();
+
+  const cacheBust = Date.now();
+  const nonceUrl = `https://poll.fm/n/${hashPath}?${cacheBust}&format=json`;
+
+  const nonceResp = await jsonp(nonceUrl);
+  if (!nonceResp || !nonceResp.nonce) {
+    throw new Error('no nonce in response: ' + JSON.stringify(nonceResp));
+  }
+  const nonce = nonceResp.nonce;
+
+  const voteUrl = 'https://polls.polldaddy.com/vote-js.php'
+    + '?format=json'
+    + '&p=' + encodeURIComponent(pollId)
+    + '&b=' + encodeURIComponent(b)
+    + '&a=' + encodeURIComponent(answerId)
+    + '&o='
+    + '&va=' + encodeURIComponent(va)
+    + '&cookie=0'
+    + '&n=' + encodeURIComponent(nonce)
+    + '&url=' + encodeURIComponent(pageUrl)
+    + '&vi=' + encodeURIComponent(vi);
+
+  const voteResp = await jsonp(voteUrl);
+  return voteResp;
+}
+
+async function votingLoop() {
+  const delayMs = Math.max(200, parseInt(document.getElementById('delayMs').value, 10) || 3000);
+  const maxVotes = parseInt(document.getElementById('maxVotes').value, 10) || 0;
+
+  while (running) {
+    if (maxVotes > 0 && sent >= maxVotes) {
+      log(`Reached max votes (${maxVotes}). Stopping.`);
+      stopVoting();
+      break;
+    }
+    sent++;
+    updateStats();
+    try {
+      const result = await castOneVote();
+      ok++;
+      log('Vote OK: ' + JSON.stringify(result));
+    } catch (err) {
+      fail++;
+      log('Vote FAILED: ' + err.message);
+    }
+    updateStats();
+
+    if (!running) break;
+    await new Promise(r => setTimeout(r, delayMs));
+  }
+}
+
+function startVoting() {
+  if (running) return;
+  running = true;
+  document.getElementById('startBtn').disabled = true;
+  document.getElementById('stopBtn').disabled = false;
+  log('Started.');
+  votingLoop();
+}
+
+function stopVoting() {
+  running = false;
+  document.getElementById('startBtn').disabled = false;
+  document.getElementById('stopBtn').disabled = true;
+  log('Stopped.');
+}
+</script>
+
+</body>
+</html>
