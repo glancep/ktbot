@@ -88,6 +88,15 @@
 </div>
 <p style="font-size:0.8rem;color:#666;">After 3 throttled votes in a row, the tool automatically pauses for 60s to cool down before resuming. If throttling keeps recurring after each cooldown, try increasing the delay above.</p>
 
+<div id="resultsPanel" style="display:none; margin: 16px 0; border: 1px solid #ccc; border-radius: 8px; padding: 12px 16px;">
+  <strong>Latest poll standings</strong>
+  <div id="resultsTable" style="margin-top:8px;"></div>
+  <details style="margin-top:8px;">
+    <summary style="cursor:pointer; font-size:0.8rem; color:#666;">Raw last response</summary>
+    <pre id="rawResponse" style="font-size:0.75rem; background:#f5f5f5; padding:8px; border-radius:6px; overflow-x:auto;"></pre>
+  </details>
+</div>
+
 <div id="log"></div>
 
 <script>
@@ -118,6 +127,10 @@ function loadFromQueryString() {
     // slight delay so the page has fully rendered first
     setTimeout(startVoting, 300);
   }
+
+  if (document.getElementById('pollId').value.trim()) {
+    refreshResults();
+  }
 }
 window.addEventListener('DOMContentLoaded', loadFromQueryString);
 
@@ -142,6 +155,50 @@ function setCooldownLabel(secondsRemaining) {
     el.style.display = 'inline';
   } else {
     el.style.display = 'none';
+  }
+}
+
+// Fetches current standings from the actual poll results endpoint and renders
+// them, highlighting the configured Answer ID (e.g. Katie's).
+async function refreshResults() {
+  const pollId = document.getElementById('pollId').value.trim();
+  const answerId = document.getElementById('answerId').value.trim();
+  if (!pollId) return;
+
+  const tableEl = document.getElementById('resultsTable');
+  const panelEl = document.getElementById('resultsPanel');
+
+  try {
+    const resultsUrl = `https://api.crowdsignal.com/v3/polls/${encodeURIComponent(pollId)}/results`;
+    const resp = await getJson(resultsUrl);
+    document.getElementById('rawResponse').textContent = JSON.stringify(resp, null, 2);
+    panelEl.style.display = 'block';
+
+    const votesByAnswer = resp && resp.results && resp.results.votes_by_answer;
+    if (!votesByAnswer) {
+      tableEl.innerHTML = '<span style="font-size:0.8rem;color:#888;">Unexpected response shape — see raw response below.</span>';
+      return;
+    }
+
+    const entries = Object.entries(votesByAnswer)
+      .sort((a, b) => b[1] - a[1]);
+
+    let html = '<table style="width:100%; border-collapse:collapse; font-size:0.85rem;">';
+    for (const [id, votes] of entries) {
+      const isTarget = String(id) === String(answerId);
+      const rowStyle = isTarget ? 'background:#fff9c4; font-weight:700;' : '';
+      html += `<tr style="${rowStyle}">
+        <td style="padding:4px 8px; border-bottom:1px solid #eee;">${isTarget ? '⭐ ' : ''}Answer ${id}</td>
+        <td style="padding:4px 8px; border-bottom:1px solid #eee; text-align:right;">${votes}</td>
+      </tr>`;
+    }
+    html += '</table>';
+    const total = resp.results.total_votes;
+    html += `<div style="font-size:0.75rem;color:#888;margin-top:6px;">Total votes: ${total}</div>`;
+    tableEl.innerHTML = html;
+  } catch (err) {
+    tableEl.innerHTML = '<span style="font-size:0.8rem;color:#888;">Could not load results: ' + err.message + '</span>';
+    panelEl.style.display = 'block';
   }
 }
 
@@ -233,6 +290,9 @@ async function votingLoop() {
       log('Vote FAILED: ' + err.message);
     }
     updateStats();
+    if (sent % 5 === 0) {
+      refreshResults();
+    }
 
     if (!running) break;
     await new Promise(r => setTimeout(r, delayMs));
