@@ -82,14 +82,16 @@
 <div id="stats">
   Votes sent: <span id="sentCount">0</span> &nbsp;|&nbsp;
   Succeeded: <span id="okCount">0</span> &nbsp;|&nbsp;
+  Throttled (didn't count): <span id="throttledCount">0</span> &nbsp;|&nbsp;
   Failed: <span id="failCount">0</span>
 </div>
+<p style="font-size:0.8rem;color:#666;">If you see "Throttled" numbers climbing, the poll is rate-limiting you — increase the delay above until Throttled stays near zero.</p>
 
 <div id="log"></div>
 
 <script>
 let running = false;
-let sent = 0, ok = 0, fail = 0;
+let sent = 0, ok = 0, fail = 0, throttled = 0;
 
 // Populate fields from the query string, e.g.
 // ?hash=abc123.../17395802&p=17395802&a=75949540&url=https%3A%2F%2F...&b=1&va=16&vi=1&delay=3000&autostart=1
@@ -128,6 +130,7 @@ function log(msg) {
 function updateStats() {
   document.getElementById('sentCount').textContent = sent;
   document.getElementById('okCount').textContent = ok;
+  document.getElementById('throttledCount').textContent = throttled;
   document.getElementById('failCount').textContent = fail;
 }
 
@@ -179,6 +182,7 @@ async function castOneVote() {
 async function votingLoop() {
   const delayMs = Math.max(200, parseInt(document.getElementById('delayMs').value, 10) || 3000);
   const maxVotes = parseInt(document.getElementById('maxVotes').value, 10) || 0;
+  let consecutiveThrottles = 0;
 
   while (running) {
     if (maxVotes > 0 && sent >= maxVotes) {
@@ -190,10 +194,22 @@ async function votingLoop() {
     updateStats();
     try {
       const result = await castOneVote();
-      ok++;
-      log('Vote OK: ' + JSON.stringify(result));
+      const resultCode = result && result.data && result.data.result;
+      if (resultCode === 'already-registered') {
+        throttled++;
+        consecutiveThrottles++;
+        log('Vote THROTTLED (already-registered, not counted): ' + JSON.stringify(result));
+        if (consecutiveThrottles === 3) {
+          log('⚠️ Several votes in a row are being throttled — try increasing the delay between votes.');
+        }
+      } else {
+        ok++;
+        consecutiveThrottles = 0;
+        log('Vote OK: ' + JSON.stringify(result));
+      }
     } catch (err) {
       fail++;
+      consecutiveThrottles = 0;
       log('Vote FAILED: ' + err.message);
     }
     updateStats();
